@@ -1,19 +1,68 @@
+# /// script
+# requires-python = ">=3.12"
+# dependencies = [
+#   "ijson",
+#   "lxml",
+#   "cssselect"
+# ]
+# ///
+
+import gzip
 import ijson
 from lxml import html
 import sqlite3
 from pathlib import Path
+from collections import Counter
+from multiprocessing import Pool
 import re
 import traceback
 import sys
 
+HEADER_END = re.compile(r"</h[2-4]")
+# Longer titles are extraction errors, for example template markup in the header.
+MAX_TITLE_LENGTH = 255
 
-def get_database():
+
+def get_header(content):
+    # h2, h3, h4 tags are matched. Do a cheap substring test before the regex.
+    if not content or '</h' not in content or not HEADER_END.search(content):
+        return None
+    # Parse and build the document from HTML
+    doc = html.fromstring(content)
+    # Extract the text value from section header html.
+    # Remove empty headers and duplicate headers.
+    titles = {element.xpath("string()").strip()
+              for element in doc.cssselect('h2, h3, h4')} - {''}
+    # Use the title only if there is exactly one header. If there are more headers,
+    # the content has more than one section. A joined title such as
+    # "ReferenciasEnlaces externos" is not a correct title.
+    return titles.pop() if len(titles) == 1 else None
+
+
+def parse_file(path):
+    titles = Counter()
+    try:
+        with gzip.open(path, 'rb') as file:
+            for item in ijson.items(file, 'item'):
+                source_header = get_header((item.get('source') or {}).get('content'))
+                if not source_header or len(source_header) > MAX_TITLE_LENGTH:
+                    continue
+                target_header = get_header((item.get('target') or {}).get('content'))
+                # If both source and target headers are same, don't add.
+                if (target_header and len(target_header) <= MAX_TITLE_LENGTH
+                        and target_header != source_header):
+                    titles[(item['sourceLanguage'], item['targetLanguage'],
+                            source_header, target_header)] += 1
+    except (ijson.JSONError, EOFError, OSError):
+        traceback.print_exc(file=sys.stderr)
+        print('Invalid file %s' % (path.name), file=sys.stderr)
+    return path.name, titles
+
+
+def write_database(titles):
     connection = sqlite3.connect('section-titles.db')
-    cursor = connection.cursor()
-    # Drop the table if it exists
-    cursor.execute('DROP TABLE IF EXISTS titles')
-    # Create table
-    cursor.execute("""
+    connection.execute('DROP TABLE IF EXISTS titles')
+    connection.execute("""
             CREATE TABLE titles
             (source_language TEXT,
             target_language TEXT,
@@ -21,99 +70,32 @@ def get_database():
             target_title TEXT,
             frequency INTEGER)
         """)
-    cursor.execute('DROP INDEX IF EXISTS title_source_target')
-
-    cursor.execute("""
+    connection.executemany(
+        'INSERT INTO titles VALUES(?,?,?,?,?)',
+        ((*key, frequency) for key, frequency in titles.items()))
+    # Create the index after the inserts. This is faster than updating it for each row.
+    connection.execute("""
         CREATE INDEX title_source_target
         ON titles (source_language, target_language);
         """)
     connection.commit()
-    return cursor
-
-
-def parse_file(filename, db):
-    file = open(filename)
-    sections = ijson.parse(file)
-    index = 0
-    section = dict()
-    for prefix, event, value in sections:
-        if prefix == 'item' and event == 'start_map':
-            section = dict()
-        elif prefix == 'item.sourceLanguage' and event == 'string':
-            section['sourceLanguage'] = value
-        elif prefix == 'item.targetLanguage' and event == 'string':
-            section['targetLanguage'] = value
-        elif prefix == 'item.source.content' and event == 'string':
-            # h2, h3, h4 tags are matched
-            match = re.search(r"(</h[2-4])", value)
-            if match and match.start() >= 0:
-                # Parse and build the document from HTML
-                doc = html.fromstring(value)
-                # Extract the text value from section header html
-                title = ''.join([element.xpath("string()").strip()
-                                 for element in doc.cssselect('h2, h3, h4')])
-                if title:
-                    section['sourceHeader'] = title
-        elif section.get('sourceHeader') and prefix == 'item.target.content' and event == 'string':
-            # This is target title
-            match = re.search(r"(</h[2-4])", value)
-            if match and match.start() >= 0:
-                doc = html.fromstring(value)
-                title = ''.join([element.xpath("string()").strip()
-                                 for element in doc.cssselect('h2, h3, h4')])
-                if title and title != section.get('sourceHeader'):
-                    # If both source and target headers are same, don't add.
-                    section['targetHeader'] = title
-
-        elif prefix == 'item' and event == 'end_map':
-            if 'sourceHeader' in section and 'targetHeader' in section:
-                # Make sure both titles are present
-                params = (
-                    section['sourceLanguage'], section['targetLanguage'],
-                    section['sourceHeader'], section['targetHeader'],
-                )
-                frequency = db.execute(
-                    """
-                        SELECT frequency from titles
-                        WHERE source_language=?
-                        AND target_language=? AND source_title=?
-                        AND target_title=?
-                    """, params).fetchone()
-                if frequency is None:
-                    # Item does not exist in database table
-                    db.execute("""
-                        INSERT INTO titles VALUES(?,?,?,?, 1)
-                        """, params)
-                else:
-                    # Item already exists. Increment the count for frequency tracking
-                    frequency = frequency[0]+1
-                    db.execute("""
-                            UPDATE titles SET frequency=?
-                            WHERE source_language=? AND target_language=?
-                            AND source_title=? AND target_title=?
-                        """, (frequency, *params))
-                index += 1
-
-    print('Inserted %d items' % (index))
+    connection.close()
 
 
 def main():
-    db = get_database()
     folder = "dumps.wikimedia.org/other/contenttranslation"
-    # Recursively find the files matching the pattern
-    for path in sorted(Path(folder).rglob('cx-corpora.*.html.json')):
-        print('Reading %s' % (path.name))
-        try:
-            parse_file(path.absolute(), db)
-            db.connection.commit()
-            # Remove the file
-            path.unlink()
-        except ijson.JSONError:
-            traceback.print_exc(file=sys.stderr)
-            print('Invalid JSON %s' % (path.name))
-            continue
+    # Recursively find the files matching the pattern.
+    # Start with the largest files, so that one large file does not run alone at the end.
+    paths = sorted(Path(folder).rglob('cx-corpora.*.html.json.gz'),
+                   key=lambda path: path.stat().st_size, reverse=True)
+    titles = Counter()
+    with Pool() as pool:
+        for name, file_titles in pool.imap_unordered(parse_file, paths):
+            print('Read %s: %d items' % (name, file_titles.total()))
+            titles.update(file_titles)
 
-    db.connection.close()
+    write_database(titles)
+    print('Inserted %d rows from %d items' % (len(titles), titles.total()))
 
 
 if __name__ == '__main__':
