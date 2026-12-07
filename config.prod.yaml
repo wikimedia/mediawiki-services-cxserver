@@ -71,7 +71,6 @@ mt:
     llm:
       model: projects/1049775752674/locations/global/models/general/translation-llm
       languages: [ ml, hi, ta, gu ]
-
   LingoCloud:
     api: https://api.interpreter.caiyunai.com/v1
     account: wikimedia
