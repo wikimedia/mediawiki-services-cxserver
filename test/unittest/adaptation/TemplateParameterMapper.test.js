@@ -79,3 +79,35 @@ describe( 'Template parameter mapping test', () => {
 		deepEqual( mapper.getParameterMap(), ( test.expectedParamMapping ) );
 	} );
 } );
+
+describe( 'Template parameter mapping with the Citoid maps of both templates', () => {
+	// Like en Template:Cite news and es Plantilla:Cita noticia: no shared names or
+	// aliases, but both Citoid maps have the "publicationTitle" key.
+	const sourceTemplateData = {
+		maps: { citoid: { publicationTitle: 'work', date: 'date', url: 'url' } },
+		params: { work: { aliases: [ 'newspaper' ] }, date: {}, url: {}, via: {} }
+	};
+	const targetTemplateData = {
+		maps: { citoid: { publicationTitle: 'periódico', date: 'fecha', url: 'url' } },
+		params: { periódico: { aliases: [ 'obra' ] }, fecha: {}, url: {}, editorial: {} }
+	};
+
+	it( 'should map the source and target params with the same Citoid key', () => {
+		const mapper = new TemplateParameterMapper(
+			{
+				newspaper: { wt: 'The Guardian' },
+				date: { wt: '2020' },
+				url: { wt: 'https://example.org' },
+				via: { wt: 'X' }
+			},
+			sourceTemplateData, targetTemplateData
+		);
+		deepEqual( mapper.getParameterMap(), {
+			// Alias of "work", and "work" has the same Citoid key as "periódico"
+			newspaper: 'periódico',
+			date: 'fecha',
+			url: 'url'
+			// "via": no Citoid key and no name match, so it is not mapped
+		} );
+	} );
+} );
