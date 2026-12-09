@@ -111,3 +111,84 @@ describe( 'Template parameter mapping with the Citoid maps of both templates', (
 		} );
 	} );
 } );
+
+describe( 'Template parameter mapping with Citoid name lists', () => {
+	// Like en Template:Cite book and es Plantilla:Cita libro
+	const sourceTemplateData = {
+		maps: { citoid: {
+			author: [ [ 'first', 'last' ], [ 'first2', 'last2' ], [ 'first3', 'last3' ] ],
+			editor: [ [ 'editor-first', 'editor-last' ], [ 'editor-first2', 'editor-last2' ] ],
+			contributor: 'others'
+		} },
+		params: {
+			first: {}, last: {}, first2: {}, last2: {}, first3: {}, last3: {},
+			'editor-first': {}, 'editor-last': {}, 'editor-first2': {}, 'editor-last2': {},
+			others: {}
+		}
+	};
+	const targetTemplateData = {
+		maps: { citoid: {
+			author: [ [ 'nombre', 'apellidos' ], [ 'nombre2', 'apellidos2' ] ],
+			editor: [ [ 'nombre-editor', 'apellido-editor' ] ],
+			contributor: [ [ 'nombre', 'apellidos' ], [ 'nombre2', 'apellidos2' ] ]
+		} },
+		params: {
+			nombre: {}, apellidos: {}, nombre2: {}, apellidos2: {},
+			'nombre-editor': {}, 'apellido-editor': {}
+		}
+	};
+
+	it( 'should map the names at the same position in the name lists', () => {
+		const mapper = new TemplateParameterMapper(
+			{
+				first: { wt: 'Ada' },
+				last: { wt: 'Lovelace' },
+				first2: { wt: 'Charles' },
+				last2: { wt: 'Babbage' },
+				last3: { wt: 'Somerville' },
+				'editor-first': { wt: 'Mary' },
+				'editor-last': { wt: 'Shelley' },
+				'editor-last2': { wt: 'Byron' },
+				others: { wt: 'Illustrated by X' }
+			},
+			sourceTemplateData, targetTemplateData
+		);
+		deepEqual( mapper.getParameterMap(), {
+			first: 'nombre',
+			last: 'apellidos',
+			first2: 'nombre2',
+			last2: 'apellidos2',
+			'editor-first': 'nombre-editor',
+			'editor-last': 'apellido-editor'
+			// "last3" and "editor-last2": the target lists are shorter
+			// "others": a single name in the source, a name list in the target
+		} );
+	} );
+
+	it( 'should match only the listed names, not their aliases', () => {
+		// Like en Template:Cite journal and pl Szablon:Cytuj pismo: "author2" is an alias
+		// of "last2", but holds a full name, and the target has a field for full names.
+		const source = {
+			maps: { citoid: { author: [ [ 'first', 'last' ], [ 'first2', 'last2' ] ] } },
+			params: {
+				first: { aliases: [ 'first1' ] }, last: {},
+				first2: {}, last2: { aliases: [ 'author2' ] }
+			}
+		};
+		const target = {
+			maps: { citoid: { author: [ [ 'imię', 'nazwisko' ], [ 'imię2', 'nazwisko2' ] ] } },
+			params: { imię: {}, nazwisko: {}, imię2: {}, nazwisko2: {}, autor2: {} }
+		};
+		const mapper = new TemplateParameterMapper(
+			{ first1: { wt: 'Ada' }, last: { wt: 'Lovelace' }, author2: { wt: 'Babbage, Charles' } },
+			source, target, { author2: 'autor2' }
+		);
+		deepEqual( mapper.getParameterMap(), {
+			// "first1" has the listed name "first", with the number 1
+			first1: 'imię',
+			last: 'nazwisko',
+			// Not "nazwisko2": from the template mapping database
+			author2: 'autor2'
+		} );
+	} );
+} );
