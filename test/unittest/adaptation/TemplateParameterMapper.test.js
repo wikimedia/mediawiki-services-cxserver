@@ -191,4 +191,80 @@ describe( 'Template parameter mapping with Citoid name lists', () => {
 			author2: 'autor2'
 		} );
 	} );
+
+	it( 'should prefer a target param with the same name', () => {
+		// Like pt Predefinição:Citation, which has both "first" and "first1"
+		const source = {
+			maps: { citoid: { author: [ [ 'first', 'last' ], [ 'first2', 'last2' ] ] } },
+			params: { first: { aliases: [ 'first1' ] }, last: { aliases: [ 'last1' ] } }
+		};
+		const target = {
+			maps: { citoid: { author: [ [ 'first', 'last' ], [ 'first2', 'last2' ] ] } },
+			params: { first1: {}, last1: {}, first: {}, last: {} }
+		};
+		const mapper = new TemplateParameterMapper(
+			{ first: { wt: 'Ada' }, last1: { wt: 'Lovelace' } },
+			source, target
+		);
+		deepEqual( mapper.getParameterMap(), {
+			first: 'first',
+			last1: 'last1'
+		} );
+	} );
+
+	it( 'should match the item number, not the place in the list', () => {
+		// Like en Template:Cite book, which lists translator 3 twice
+		const source = {
+			maps: { citoid: { translator: [
+				[ 'translator-first', 'translator-last' ],
+				[ 'translator-first2', 'translator-last2' ],
+				[ 'translator-first3', 'translator-last3' ],
+				[ 'translator-first3', 'translator-last3' ],
+				[ 'translator-first4', 'translator-last4' ]
+			] } },
+			params: {}
+		};
+		const target = {
+			maps: { citoid: { translator: [
+				[ 'prénom-traducteur', 'nom-traducteur' ],
+				[ 'prénom-traducteur2', 'nom-traducteur2' ],
+				[ 'prénom-traducteur3', 'nom-traducteur3' ],
+				[ 'prénom-traducteur4', 'nom-traducteur4' ]
+			] } },
+			params: {
+				'prénom-traducteur': {}, 'nom-traducteur': {},
+				'prénom-traducteur2': {}, 'nom-traducteur2': {},
+				'prénom-traducteur3': {}, 'nom-traducteur3': {},
+				'prénom-traducteur4': {}, 'nom-traducteur4': {}
+			}
+		};
+		const mapper = new TemplateParameterMapper(
+			{ 'translator-first3': { wt: 'Ada' }, 'translator-last4': { wt: 'Babbage' } },
+			source, target
+		);
+		deepEqual( mapper.getParameterMap(), {
+			'translator-first3': 'prénom-traducteur3',
+			'translator-last4': 'nom-traducteur4'
+		} );
+	} );
+
+	it( 'should not match an item of another size', () => {
+		// Like hu Sablon:Cite web, where author 2 is one full name: [ "author" ]
+		const source = {
+			maps: { citoid: { author: [ [ 'first', 'last' ], [ 'first2', 'last2' ] ] } },
+			params: {}
+		};
+		const target = {
+			maps: { citoid: { author: [ [ 'utónév', 'vezetéknév' ], [ 'szerző' ] ] } },
+			params: { utónév: {}, vezetéknév: {}, szerző: {} }
+		};
+		const mapper = new TemplateParameterMapper(
+			{ first: { wt: 'Ada' }, first2: { wt: 'Charles' } },
+			source, target
+		);
+		deepEqual( mapper.getParameterMap(), {
+			first: 'utónév'
+			// Not "first2": "szerző" holds a full name
+		} );
+	} );
 } );
